@@ -438,73 +438,219 @@ class _GrafikBatangMutasiState extends State<GrafikBatangMutasi> {
   }
 }
 
-class HomePage extends StatelessWidget {
+
+class MenuItem {
+  final String label; final IconData ikon;
+  const MenuItem(this.label, this.ikon);
+}
+
+class HomePage extends StatefulWidget {
   final Staff staff;
   const HomePage({super.key, required this.staff});
+  @override
+  State<HomePage> createState() => _HomePageState();
+}
+
+class _HomePageState extends State<HomePage> {
+  bool sidebarTerbuka = true; // bisa dilipat jadi ikon saja
+  int menuAktif = 0;
+
+  List<MenuItem> get menus {
+    final semua = <MenuItem>[
+      const MenuItem('Dashboard', Icons.dashboard),
+      const MenuItem('Inventory', Icons.inventory_2),
+      const MenuItem('Resep & Produksi', Icons.menu_book),
+      const MenuItem('Penerimaan', Icons.move_to_inbox),
+      const MenuItem('Daftar Belanja', Icons.shopping_cart),
+      const MenuItem('Supplier', Icons.local_shipping),
+      const MenuItem('Staff & Jabatan', Icons.people),
+      const MenuItem('Laporan', Icons.bar_chart),
+      const MenuItem('Pengaturan', Icons.settings),
+    ];
+    if (widget.staff.jabatan == 'crew') {
+      return semua.where((m) => ['Dashboard', 'Inventory'].contains(m.label)).toList();
+    }
+    if (widget.staff.jabatan == 'inventory') {
+      return semua.where((m) => m.label != 'Staff & Jabatan').toList();
+    }
+    return semua;
+  }
+
+  Widget sidebar({required bool lebarPenuh}) {
+    final tampilLabel = lebarPenuh || sidebarTerbuka;
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 250),
+      width: tampilLabel ? 248 : 78,
+      color: const Color(0xFF8B0E14),
+      child: SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: Row(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(12),
+                    child: Image.asset('assets/icon.png', width: 46, height: 46),
+                  ),
+                  if (tampilLabel) ...[
+                    const SizedBox(width: 10),
+                    const Expanded(
+                      child: Text('Meja\nInventory',
+                          style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold, height: 1.1)),
+                    ),
+                  ],
+                  if (!lebarPenuh)
+                    IconButton(
+                      tooltip: sidebarTerbuka ? 'Lipat sidebar' : 'Buka sidebar',
+                      icon: Icon(sidebarTerbuka ? Icons.chevron_left : Icons.chevron_right, color: Colors.white),
+                      onPressed: () => setState(() => sidebarTerbuka = !sidebarTerbuka),
+                    ),
+                ],
+              ),
+            ),
+            const Divider(color: Colors.white24, height: 1),
+            Expanded(
+              child: ListView.builder(
+                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
+                itemCount: menus.length,
+                itemBuilder: (context, i) {
+                  final aktif = i == menuAktif;
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Material(
+                      color: aktif ? Colors.white : Colors.transparent,
+                      borderRadius: BorderRadius.circular(12),
+                      child: InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () {
+                          setState(() => menuAktif = i);
+                          if (lebarPenuh) Navigator.pop(context); // tutup drawer HP
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 13),
+                          child: Row(
+                            mainAxisAlignment: tampilLabel ? MainAxisAlignment.start : MainAxisAlignment.center,
+                            children: [
+                              Icon(menus[i].ikon, color: aktif ? merah : Colors.white, size: 26),
+                              if (tampilLabel) ...[
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Text(menus[i].label,
+                                      style: TextStyle(
+                                          color: aktif ? merah : Colors.white,
+                                          fontSize: 16,
+                                          fontWeight: aktif ? FontWeight.bold : FontWeight.normal)),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+            const Divider(color: Colors.white24, height: 1),
+            ListTile(
+              leading: CircleAvatar(
+                backgroundColor: Colors.white,
+                child: Text(widget.staff.nama[0], style: const TextStyle(color: merah, fontWeight: FontWeight.bold)),
+              ),
+              title: tampilLabel
+                  ? Text(widget.staff.nama, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold))
+                  : null,
+              subtitle: tampilLabel
+                  ? Text('${labelJabatan(widget.staff.jabatan)} · ${widget.staff.cabang}',
+                      style: const TextStyle(color: Colors.white70, fontSize: 12))
+                  : null,
+              trailing: tampilLabel
+                  ? IconButton(
+                      tooltip: 'Ganti pengguna',
+                      icon: const Icon(Icons.logout, color: Colors.white),
+                      onPressed: () => Navigator.pushReplacement(
+                          context, MaterialPageRoute(builder: (_) => const PilihStaffPage())),
+                    )
+                  : null,
+              onTap: tampilLabel
+                  ? null
+                  : () => Navigator.pushReplacement(
+                      context, MaterialPageRoute(builder: (_) => const PilihStaffPage())),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget isiDashboard() {
+    final lebar = MediaQuery.of(context).size.width;
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        // Grafik langsung muncul setelah login
+        if (lebar > 800)
+          const Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: Donut(judul: 'Komposisi Status Stok', data: statusStok, tengah: '17\nItem')),
+              SizedBox(width: 12),
+              Expanded(child: Donut(judul: 'Nilai Stok per Kategori', data: nilaiKategori, tengah: 'Nilai\nStok')),
+            ],
+          )
+        else ...[
+          const Donut(judul: 'Komposisi Status Stok', data: statusStok, tengah: '17\nItem'),
+          const SizedBox(height: 12),
+          const Donut(judul: 'Nilai Stok per Kategori', data: nilaiKategori, tengah: 'Nilai\nStok'),
+        ],
+        const SizedBox(height: 12),
+        const GrafikBatangMutasi(),
+      ],
+    );
+  }
+
+  Widget isiHalaman() {
+    if (menuAktif == 0) return isiDashboard();
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(menus[menuAktif].ikon, size: 72, color: merah),
+            const SizedBox(height: 16),
+            Text(menus[menuAktif].label, style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            const Text('Halaman ini dibangun di tahap berikutnya.\nSidebar dan navigasinya sudah berfungsi.',
+                textAlign: TextAlign.center),
+          ],
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final lebar = MediaQuery.of(context).size.width;
+    final pakaiSidebarTetap = lebar >= 700; // tablet / HP landscape
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Meja Inventory'),
-        backgroundColor: merah, foregroundColor: Colors.white,
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.logout),
-            tooltip: 'Ganti pengguna',
-            onPressed: () => Navigator.pushReplacement(context, MaterialPageRoute(builder: (_) => const PilihStaffPage())),
-          ),
-        ],
+        title: Text(menus[menuAktif].label),
+        backgroundColor: merah,
+        foregroundColor: Colors.white,
+        leading: pakaiSidebarTetap
+            ? IconButton(
+                tooltip: sidebarTerbuka ? 'Lipat sidebar' : 'Buka sidebar',
+                icon: const Icon(Icons.menu),
+                onPressed: () => setState(() => sidebarTerbuka = !sidebarTerbuka),
+              )
+            : null, // HP portrait: tombol hamburger bawaan membuka drawer
       ),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          Card(
-            color: const Color(0xFFFFF1F1),
-            child: ListTile(
-              leading: CircleAvatar(backgroundColor: merah, child: Text(staff.nama[0], style: const TextStyle(color: Colors.white))),
-              title: Text('${staff.nama} · ${labelJabatan(staff.jabatan)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-              subtitle: Text('${staff.cabang} · Lisensi beli putus semua cabang'),
-            ),
-          ),
-          const SizedBox(height: 12),
-          // Grafik langsung muncul setelah login, tanpa tekan tombol Dashboard
-          if (lebar > 800)
-            const Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(child: Donut(judul: 'Komposisi Status Stok', data: statusStok, tengah: '17\nItem')),
-                SizedBox(width: 12),
-                Expanded(child: Donut(judul: 'Nilai Stok per Kategori', data: nilaiKategori, tengah: 'Nilai\nStok')),
-              ],
-            )
-          else ...[
-            const Donut(judul: 'Komposisi Status Stok', data: statusStok, tengah: '17\nItem'),
-            const SizedBox(height: 12),
-            const Donut(judul: 'Nilai Stok per Kategori', data: nilaiKategori, tengah: 'Nilai\nStok'),
-          ],
-          const SizedBox(height: 12),
-          const GrafikBatangMutasi(),
-          const SizedBox(height: 16),
-          const Text('Menu', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8, runSpacing: 8,
-            children: [
-              for (final m in ['Inventory', 'Resep & Produksi', 'Penerimaan', 'Daftar Belanja', 'Supplier', 'Staff & Jabatan', 'Laporan'])
-                if (staff.jabatan != 'crew' || m == 'Inventory')
-                  if (!(staff.jabatan == 'inventory' && m == 'Staff & Jabatan'))
-                    ActionChip(
-                      label: Text(m),
-                      onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('$m: dibangun di tahap berikutnya')),
-                      ),
-                    ),
-            ],
-          ),
-        ],
-      ),
+      drawer: pakaiSidebarTetap ? null : Drawer(child: sidebar(lebarPenuh: true)),
+      body: pakaiSidebarTetap
+          ? Row(children: [sidebar(lebarPenuh: false), Expanded(child: isiHalaman())])
+          : isiHalaman(),
     );
   }
 }
