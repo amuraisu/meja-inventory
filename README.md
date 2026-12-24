@@ -1,4 +1,4 @@
-# Meja Inventory APK - Tahap 1
+# Meja Inventory APK - Tahap 1.1 - Halaman Awal Grafik
 
 Isi tahap ini: login akun toko, pilih staff, PIN sesuai jabatan,
 menu tampil sesuai jabatan, kasir ditolak masuk APK Inventory.
@@ -21,3 +21,11 @@ menu tampil sesuai jabatan, kasir ditolak masuk APK Inventory.
 - Sambungkan Firebase Auth + Firestore akun toko yang sama dengan Meja Kasir
   (perlu google-services.json dari project Firebase meja-kasir)
 - Tahap 2 master produk dan stok per cabang
+
+
+## Perubahan 0.1.1
+- Setelah PIN, halaman awal langsung grafik, tanpa tekan tombol Dashboard.
+- Diagram lingkaran Komposisi Status Stok dan Nilai Stok per Kategori.
+- Grafik batang Mutasi Barang per Bulan: hijau masuk, merah keluar,
+  filter item dan filter tanggal cepat 3/6/12 bulan terakhir.
+- Data grafik masih contoh, tahap berikutnya diambil dari mutasi Firestore.

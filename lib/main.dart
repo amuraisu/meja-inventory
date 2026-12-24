@@ -1,3 +1,4 @@
+
 import 'package:flutter/material.dart';
 
 void main() => runApp(const MejaInventoryApp());
@@ -221,32 +222,229 @@ class _PinPageState extends State<PinPage> {
   }
 }
 
+
+// ---------- Data contoh grafik (tahap berikutnya dari Firestore) ----------
+class Irisan {
+  final String label; final double nilai; final Color warna;
+  const Irisan(this.label, this.nilai, this.warna);
+}
+
+const statusStok = <Irisan>[
+  Irisan('Aman', 11, Color(0xFF2E9E5B)),
+  Irisan('Menipis', 1, Color(0xFFF2B705)),
+  Irisan('Kritis', 3, Color(0xFFE5484D)),
+  Irisan('Habis', 1, Color(0xFF7A1F22)),
+  Irisan('Tidak Terbatas', 1, Color(0xFF5B8DEF)),
+];
+
+const nilaiKategori = <Irisan>[
+  Irisan('Bahan Minuman', 42, Color(0xFFC61820)),
+  Irisan('Kemasan', 26, Color(0xFFF27805)),
+  Irisan('Bahan Makanan', 18, Color(0xFF2E9E5B)),
+  Irisan('Bahan Segar', 9, Color(0xFF5B8DEF)),
+  Irisan('Produk Jadi', 5, Color(0xFF8E44AD)),
+];
+
+// mutasi per item: [masuk, keluar] per bulan Jan..Des contoh 12 bulan
+const mutasiContoh = <String, Map<String, dynamic>>{
+  'Gula Pasir (kg)': {'satuan': 'kg', 'data': [[40,36],[45,40],[50,47],[42,44],[55,50],[60,56],[58,54],[62,60],[57,55],[65,61],[70,66],[50,48]]},
+  'Teh Racik (liter)': {'satuan': 'liter', 'data': [[320,300],[340,325],[380,360],[350,345],[420,400],[460,445],[440,430],[480,462],[450,438],[500,482],[540,520],[400,385]]},
+  'Es Kristal (kg)': {'satuan': 'kg', 'data': [[180,172],[190,185],[210,202],[195,190],[235,226],[260,252],[248,240],[270,261],[255,247],[282,274],[305,296],[225,218]]},
+  'Cup 22oz (pcs)': {'satuan': 'pcs', 'data': [[1200,1140],[1250,1205],[1400,1340],[1300,1260],[1550,1490],[1700,1645],[1625,1580],[1775,1710],[1675,1620],[1850,1790],[2000,1930],[1500,1445]]},
+  'Semua Item (Rp ribu)': {'satuan': 'Rp ribu', 'data': [[4200,3900],[4500,4200],[5000,4700],[4600,4450],[5400,5050],[5900,5550],[5650,5350],[6150,5850],[5800,5500],[6400,6100],[6900,6550],[5100,4850]]},
+};
+const namaBulan = ['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
+
+class Donut extends StatelessWidget {
+  final String judul; final List<Irisan> data; final String tengah;
+  const Donut({super.key, required this.judul, required this.data, required this.tengah});
+  @override
+  Widget build(BuildContext context) {
+    final total = data.fold<double>(0, (a, b) => a + b.nilai);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(judul, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                SizedBox(
+                  width: 150, height: 150,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      CustomPaint(size: const Size(150, 150), painter: _DonutPainter(data)),
+                      Text(tengah, textAlign: TextAlign.center,
+                          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 16),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (final d in data)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 3),
+                          child: Row(children: [
+                            Container(width: 14, height: 14, color: d.warna),
+                            const SizedBox(width: 8),
+                            Expanded(child: Text(d.label)),
+                            Text('${d.nilai.toStringAsFixed(0)} · ${(d.nilai / total * 100).toStringAsFixed(1).replaceAll('.', ',')}%'),
+                          ]),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DonutPainter extends CustomPainter {
+  final List<Irisan> data;
+  _DonutPainter(this.data);
+  @override
+  void paint(Canvas canvas, Size size) {
+    final total = data.fold<double>(0, (a, b) => a + b.nilai);
+    final rect = Offset.zero & size;
+    var mulai = -1.5708;
+    for (final d in data) {
+      final sapu = d.nilai / total * 6.28318;
+      final cat = Paint()
+        ..color = d.warna
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 34;
+      canvas.drawArc(rect.deflate(18), mulai, sapu - 0.03, false, cat);
+      mulai += sapu;
+    }
+  }
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+class GrafikBatangMutasi extends StatefulWidget {
+  const GrafikBatangMutasi({super.key});
+  @override
+  State<GrafikBatangMutasi> createState() => _GrafikBatangMutasiState();
+}
+
+class _GrafikBatangMutasiState extends State<GrafikBatangMutasi> {
+  String item = 'Gula Pasir (kg)';
+  int bulan = 6; // filter tanggal cepat: 3 / 6 / 12 bulan terakhir
+
+  @override
+  Widget build(BuildContext context) {
+    final semua = (mutasiContoh[item]!['data'] as List).cast<List<int>>();
+    final data = semua.sublist(12 - bulan);
+    final label = namaBulan.sublist(12 - bulan);
+    final satuan = mutasiContoh[item]!['satuan'] as String;
+    final maks = data.expand((e) => e).reduce((a, b) => a > b ? a : b).toDouble();
+    final totalMasuk = data.fold<int>(0, (a, b) => a + b[0]);
+    final totalKeluar = data.fold<int>(0, (a, b) => a + b[1]);
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Mutasi Barang per Bulan', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              value: item,
+              decoration: const InputDecoration(labelText: 'Filter Item', border: OutlineInputBorder()),
+              items: mutasiContoh.keys.map((k) => DropdownMenuItem(value: k, child: Text(k))).toList(),
+              onChanged: (v) => setState(() => item = v!),
+            ),
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final b in [3, 6, 12])
+                  ChoiceChip(
+                    label: Text('$b Bulan Terakhir'),
+                    selected: bulan == b,
+                    onSelected: (_) => setState(() => bulan = b),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            const Row(children: [
+              Icon(Icons.square, color: Color(0xFF2E9E5B), size: 16), SizedBox(width: 4), Text('Masuk'),
+              SizedBox(width: 16),
+              Icon(Icons.square, color: Color(0xFFE5484D), size: 16), SizedBox(width: 4), Text('Keluar'),
+            ]),
+            const SizedBox(height: 12),
+            SizedBox(
+              height: 220,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  for (var i = 0; i < data.length; i++)
+                    Expanded(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              _batang(data[i][0] / maks, const Color(0xFF2E9E5B), data[i][0]),
+                              const SizedBox(width: 3),
+                              _batang(data[i][1] / maks, const Color(0xFFE5484D), data[i][1]),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Text(label[i], style: const TextStyle(fontSize: 12)),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const Divider(height: 28),
+            Text('Total masuk $totalMasuk $satuan · Total keluar $totalKeluar $satuan · '
+                'Selisih ${totalMasuk - totalKeluar} $satuan · '
+                'Rata-rata keluar ${(totalKeluar / bulan).toStringAsFixed(1).replaceAll('.', ',')} $satuan/bulan'),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _batang(double rasio, Color warna, int nilai) {
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.end,
+      children: [
+        Text('$nilai', style: const TextStyle(fontSize: 10)),
+        const SizedBox(height: 2),
+        AnimatedContainer(
+          duration: const Duration(milliseconds: 500),
+          width: 16,
+          height: 150 * rasio,
+          decoration: BoxDecoration(color: warna, borderRadius: const BorderRadius.vertical(top: Radius.circular(4))),
+        ),
+      ],
+    );
+  }
+}
+
 class HomePage extends StatelessWidget {
   final Staff staff;
   const HomePage({super.key, required this.staff});
 
-  List<(IconData, String, String)> get menu {
-    final semua = <(IconData, String, String)>[
-      (Icons.dashboard, 'Dashboard', 'Pie chart stok dan peringatan'),
-      (Icons.table_rows, 'Inventory', 'Tabel stok per cabang'),
-      (Icons.menu_book, 'Resep & Produksi', 'Resep per cup dan per batch'),
-      (Icons.inbox, 'Penerimaan', 'Terima belanja kasir manual'),
-      (Icons.shopping_cart, 'Daftar Belanja', 'Order minimal aman per supplier'),
-      (Icons.store, 'Supplier', 'Kontak per kategori dan per item'),
-      (Icons.people, 'Staff & Jabatan', 'Kelola staff dan PIN'),
-      (Icons.assessment, 'Laporan', 'Nilai stok, margin, opname'),
-    ];
-    if (staff.jabatan == 'crew') {
-      return semua.where((m) => ['Dashboard', 'Inventory'].contains(m.$2)).toList();
-    }
-    if (staff.jabatan == 'inventory') {
-      return semua.where((m) => m.$2 != 'Staff & Jabatan').toList();
-    }
-    return semua;
-  }
-
   @override
   Widget build(BuildContext context) {
+    final lebar = MediaQuery.of(context).size.width;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Meja Inventory'),
@@ -271,32 +469,38 @@ class HomePage extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 12),
-          GridView.count(
-            crossAxisCount: MediaQuery.of(context).size.width > 700 ? 4 : 2,
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            mainAxisSpacing: 12, crossAxisSpacing: 12,
+          // Grafik langsung muncul setelah login, tanpa tekan tombol Dashboard
+          if (lebar > 800)
+            const Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: Donut(judul: 'Komposisi Status Stok', data: statusStok, tengah: '17\nItem')),
+                SizedBox(width: 12),
+                Expanded(child: Donut(judul: 'Nilai Stok per Kategori', data: nilaiKategori, tengah: 'Nilai\nStok')),
+              ],
+            )
+          else ...[
+            const Donut(judul: 'Komposisi Status Stok', data: statusStok, tengah: '17\nItem'),
+            const SizedBox(height: 12),
+            const Donut(judul: 'Nilai Stok per Kategori', data: nilaiKategori, tengah: 'Nilai\nStok'),
+          ],
+          const SizedBox(height: 12),
+          const GrafikBatangMutasi(),
+          const SizedBox(height: 16),
+          const Text('Menu', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8, runSpacing: 8,
             children: [
-              for (final m in menu)
-                Card(
-                  child: InkWell(
-                    onTap: () => ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('${m.$2}: dibangun di tahap berikutnya')),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(14),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(m.$1, size: 42, color: merah),
-                          const SizedBox(height: 8),
-                          Text(m.$2, textAlign: TextAlign.center, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 17)),
-                          Text(m.$3, textAlign: TextAlign.center, style: const TextStyle(color: Colors.black54)),
-                        ],
+              for (final m in ['Inventory', 'Resep & Produksi', 'Penerimaan', 'Daftar Belanja', 'Supplier', 'Staff & Jabatan', 'Laporan'])
+                if (staff.jabatan != 'crew' || m == 'Inventory')
+                  if (!(staff.jabatan == 'inventory' && m == 'Staff & Jabatan'))
+                    ActionChip(
+                      label: Text(m),
+                      onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('$m: dibangun di tahap berikutnya')),
                       ),
                     ),
-                  ),
-                ),
             ],
           ),
         ],
