@@ -636,7 +636,7 @@ class _HomePageState extends State<HomePage> {
     final pakaiSidebarTetap = lebar >= 700; // tablet / HP landscape
     return Scaffold(
       appBar: AppBar(
-        title: Text(menus[menuAktif].label),
+        title: Text('${menus[menuAktif].label} · v0.1.3'),
         backgroundColor: merah,
         foregroundColor: Colors.white,
         leading: pakaiSidebarTetap
