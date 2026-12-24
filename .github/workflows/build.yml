@@ -19,6 +19,7 @@ jobs:
           rm -rf tmp_app
       - name: Ambil paket
         run: flutter pub get
+          dart run flutter_launcher_icons
       - name: Build APK release
         run: flutter build apk --release
       - name: Simpan APK
