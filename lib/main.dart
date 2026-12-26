@@ -507,10 +507,11 @@ class _GrafikBatangMutasiState extends State<GrafikBatangMutasi> {
 // ---------- Tahap Inventory ----------
 class ItemStok {
   final String nama, kategori, satuan, supplier;
-  final double stok, stokMin, pakaiPerHari, hargaModal, hargaJual;
+  double stok;
+  final double stokMin, pakaiPerHari, hargaModal, hargaJual;
   final int hariDatang;
   final bool takTerbatas;
-  const ItemStok(this.nama, this.kategori, this.stok, this.satuan, this.stokMin,
+  ItemStok(this.nama, this.kategori, this.stok, this.satuan, this.stokMin,
       this.pakaiPerHari, this.hariDatang, this.hargaModal, this.hargaJual, this.supplier,
       {this.takTerbatas = false});
   double get rop => pakaiPerHari * hariDatang + stokMin;
@@ -530,7 +531,7 @@ class ItemStok {
   }
 }
 
-const daftarItem = <ItemStok>[
+final daftarItem = <ItemStok>[
   ItemStok('Es Teh 22oz', 'Produk Jadi', 0, 'cup', 0, 85, 0, 2800, 5000, 'Produksi sendiri', takTerbatas: true),
   ItemStok('Cireng Rujak', 'Produk Jadi', 120, 'pcs', 40, 55, 1, 1800, 5000, 'Produksi sendiri'),
   ItemStok('Teh Racik', 'Bahan Minuman', 18, 'liter', 10, 13, 1, 6500, 0, 'Dapur sendiri'),
@@ -812,11 +813,32 @@ class _InventoryPageState extends State<InventoryPage> {
 // ---------- Data bersama antar panel (tahap berikutnya Firestore) ----------
 final itemsGlobal = List<ItemStok>.from(daftarItem);
 final belanjaGlobal = <String>[];
-final resepGlobal = <Map<String,String>>[
-  {'nama':'Es Teh 22oz','jenis':'Per Produk','bahan':'Teh Racik 300 ml\nCup 22oz 1 pcs\nSedotan 1 pcs\nEs Kristal ±120 gram','hasil':'1 cup'},
-  {'nama':'Cireng Rujak','jenis':'Per Produk','bahan':'Tepung Tapioka 40 gram\nBumbu Rujak 15 gram\nMinyak Goreng 20 ml','hasil':'1 pcs'},
-  {'nama':'Teh Racik','jenis':'Per Batch','bahan':'Gula Pasir 2,5 kg\nBiang Teh 250 gram\nAir 20 liter','hasil':'20 liter = ±66 cup 22oz'},
+class BahanResep {
+  String item; double qty; // qty dalam satuan stok item tsb
+  BahanResep(this.item, this.qty);
+}
+class Resep {
+  String nama;      // harus sama dengan nama item hasil di Inventory
+  String jenis;     // Per Produk / Per Batch
+  double hasilQty;  // hasil 1x produksi, dalam satuan stok item hasil
+  List<BahanResep> bahan;
+  Resep(this.nama, this.jenis, this.hasilQty, this.bahan);
+}
+final resepGlobal = <Resep>[
+  Resep('Es Teh 22oz','Per Produk',1,[
+    BahanResep('Teh Racik',0.3), BahanResep('Es Kristal',0.12),
+    BahanResep('Cup 22oz + Tutup',1), BahanResep('Sedotan',1)]),
+  Resep('Cireng Rujak','Per Produk',1,[
+    BahanResep('Tepung Tapioka',0.04), BahanResep('Bumbu Rujak',0.015),
+    BahanResep('Minyak Goreng',0.02)]),
+  Resep('Teh Racik','Per Batch',20,[
+    BahanResep('Gula Pasir',2.5), BahanResep('Biang Teh',0.25),
+    BahanResep('Air',20)]),
 ];
+ItemStok? itemDariNama(String nama){
+  for(final it in itemsGlobal) if(it.nama==nama) return it;
+  return null;
+}
 final mutasiGlobal = <Map<String,String>>[
   {'tgl':'24 Des 2026 19:12','item':'Es Teh 22oz','jenis':'Keluar','qty':'-85 cup','akhir':'-','ket':'Penjualan Meja Kasir'},
   {'tgl':'24 Des 2026 18:40','item':'Teh Racik','jenis':'Produksi','qty':'+20 liter','akhir':'18 liter','ket':'Produksi 1 batch'},
@@ -857,31 +879,144 @@ class ResepPage extends StatefulWidget {
 }
 
 class _ResepPageState extends State<ResepPage> {
-  void formResep() {
-    final nama=TextEditingController(); final bahan=TextEditingController(); final hasil=TextEditingController();
-    String jenis='Per Produk';
+  String fmt(double v)=>angka(v);
+
+  void formResep([Resep? lama]) {
+    String nama = lama?.nama ?? itemsGlobal.first.nama;
+    String jenis = lama?.jenis ?? 'Per Produk';
+    final hasil = TextEditingController(text: lama==null?'1':fmt(lama.hasilQty));
+    // baris bahan: [nama item, controller qty]
+    final baris = <List<dynamic>>[
+      for(final b in lama?.bahan ?? <BahanResep>[])
+        [b.item, TextEditingController(text: fmt(b.qty))],
+    ];
+    if(baris.isEmpty) baris.add([itemsGlobal.first.nama, TextEditingController()]);
     showDialog(context:context,builder:(_)=>StatefulBuilder(builder:(context,setDlg)=>AlertDialog(
-      title:const Text('Tambah Resep'),
-      content:SizedBox(width:420,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
-        TextField(controller:nama,decoration:const InputDecoration(labelText:'Nama resep / produk *',border:OutlineInputBorder(),isDense:true)),
+      title:Text(lama==null?'Tambah Resep':'Edit Resep ${lama.nama}'),
+      content:SizedBox(width:520,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,
+        crossAxisAlignment:CrossAxisAlignment.start,children:[
+        DropdownButtonFormField<String>(value:nama,isExpanded:true,
+          decoration:const InputDecoration(labelText:'Produk hasil (dari Inventory)',border:OutlineInputBorder(),isDense:true),
+          items:itemsGlobal.map((e)=>DropdownMenuItem(value:e.nama,child:Text(e.nama))).toList(),
+          onChanged:(v)=>setDlg(()=>nama=v!)),
         const SizedBox(height:10),
-        DropdownButtonFormField<String>(value:jenis,decoration:const InputDecoration(labelText:'Jenis resep',border:OutlineInputBorder(),isDense:true),
-          items:['Per Produk','Per Batch'].map((e)=>DropdownMenuItem(value:e,child:Text(e))).toList(),
-          onChanged:(v)=>setDlg(()=>jenis=v!)),
-        const SizedBox(height:10),
-        TextField(controller:bahan,maxLines:5,decoration:const InputDecoration(labelText:'Bahan, satu baris satu bahan',hintText:'Gula Pasir 2,5 kg\nBiang Teh 250 gram\nAir 20 liter',border:OutlineInputBorder())),
-        const SizedBox(height:10),
-        TextField(controller:hasil,decoration:const InputDecoration(labelText:'Hasil (mis. 1 cup / 20 liter)',border:OutlineInputBorder(),isDense:true)),
+        Row(children:[
+          Expanded(child:DropdownButtonFormField<String>(value:jenis,isExpanded:true,
+            decoration:const InputDecoration(labelText:'Jenis resep',border:OutlineInputBorder(),isDense:true),
+            items:['Per Produk','Per Batch'].map((e)=>DropdownMenuItem(value:e,child:Text(e))).toList(),
+            onChanged:(v)=>setDlg(()=>jenis=v!))),
+          const SizedBox(width:10),
+          Expanded(child:TextField(controller:hasil,keyboardType:TextInputType.number,
+            decoration:InputDecoration(labelText:'Hasil 1x produksi (${itemDariNama(nama)?.satuan??''})',
+              border:const OutlineInputBorder(),isDense:true))),
+        ]),
+        const SizedBox(height:14),
+        const Text('Bahan yang dibutuhkan',style:TextStyle(fontWeight:FontWeight.bold)),
+        const Text('Qty dalam satuan stok bahan. Contoh gula 2,5 kg, biang 0,25 kg.',
+          style:TextStyle(color:Colors.black54,fontSize:13)),
+        const SizedBox(height:8),
+        for(int i=0;i<baris.length;i++) Padding(padding:const EdgeInsets.only(bottom:8),child:Row(children:[
+          Expanded(flex:3,child:DropdownButtonFormField<String>(value:baris[i][0] as String,isExpanded:true,
+            decoration:const InputDecoration(labelText:'Bahan',border:OutlineInputBorder(),isDense:true),
+            items:itemsGlobal.map((e)=>DropdownMenuItem(value:e.nama,child:Text(e.nama))).toList(),
+            onChanged:(v)=>setDlg(()=>baris[i][0]=v!))),
+          const SizedBox(width:8),
+          Expanded(flex:2,child:TextField(controller:baris[i][1] as TextEditingController,
+            keyboardType:TextInputType.number,
+            decoration:InputDecoration(labelText:'Qty (${itemDariNama(baris[i][0] as String)?.satuan??''})',
+              border:const OutlineInputBorder(),isDense:true))),
+          IconButton(icon:const Icon(Icons.delete_outline),tooltip:'Hapus bahan',
+            onPressed:baris.length<=1?null:()=>setDlg(()=>baris.removeAt(i))),
+        ])),
+        OutlinedButton.icon(onPressed:()=>setDlg(()=>baris.add([itemsGlobal.first.nama,TextEditingController()])),
+          icon:const Icon(Icons.add),label:const Text('Tambah Bahan')),
       ]))),
       actions:[
         TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Batal')),
         FilledButton(onPressed:(){
-          if(nama.text.trim().isEmpty)return;
-          setState(()=>resepGlobal.add({'nama':nama.text.trim(),'jenis':jenis,'bahan':bahan.text.trim(),'hasil':hasil.text.trim()}));
+          final bahan=<BahanResep>[];
+          for(final b in baris){
+            final q=parseAngka((b[1] as TextEditingController).text);
+            if(q>0 && b[0]!=nama) bahan.add(BahanResep(b[0] as String,q));
+          }
+          final h=parseAngka(hasil.text);
+          if(bahan.isEmpty||h<=0){
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              content:Text('Isi hasil produksi dan minimal 1 bahan dengan qty lebih dari 0')));
+            return;
+          }
+          setState((){
+            if(lama==null){ resepGlobal.add(Resep(nama,jenis,h,bahan)); }
+            else { lama.nama=nama; lama.jenis=jenis; lama.hasilQty=h; lama.bahan=bahan; }
+          });
           Navigator.pop(context);
-          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('Resep ${nama.text.trim()} ditambahkan')));
-        },child:const Text('Simpan Resep')),
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content:Text('Resep $nama ${lama==null?'ditambahkan':'diperbarui'}')));
+        },child:Text(lama==null?'Simpan Resep':'Simpan Perubahan')),
       ])));
+  }
+
+  void formProduksi(Resep r){
+    final jumlah=TextEditingController(text:'1');
+    showDialog(context:context,builder:(_)=>StatefulBuilder(builder:(context,setDlg){
+      final kali=parseAngka(jumlah.text);
+      final kurang=<String>[];
+      for(final b in r.bahan){
+        final it=itemDariNama(b.item);
+        if(it!=null && !it.takTerbatas && it.stok < b.qty*kali)
+          kurang.add('${b.item}: butuh ${fmt(b.qty*kali)} ${it.satuan}, stok ${fmt(it.stok)} ${it.satuan}');
+      }
+      final hasilItem=itemDariNama(r.nama);
+      return AlertDialog(
+        title:Text('Produksi ${r.nama}'),
+        content:SizedBox(width:460,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,
+          crossAxisAlignment:CrossAxisAlignment.start,children:[
+          TextField(controller:jumlah,keyboardType:TextInputType.number,
+            onChanged:(_)=>setDlg((){}),
+            decoration:InputDecoration(labelText:r.jenis=='Per Batch'?'Jumlah batch':'Jumlah produksi',
+              border:const OutlineInputBorder(),isDense:true)),
+          const SizedBox(height:12),
+          Text('Hasil: +${fmt(r.hasilQty*kali)} ${hasilItem?.satuan??''} ${r.nama}',
+            style:const TextStyle(fontWeight:FontWeight.bold)),
+          const SizedBox(height:8),
+          const Text('Bahan yang akan berkurang:',style:TextStyle(fontWeight:FontWeight.bold)),
+          for(final b in r.bahan) Builder(builder:(_){
+            final it=itemDariNama(b.item);
+            final cukup=it==null||it.takTerbatas||it.stok>=b.qty*kali;
+            return Text('• ${b.item}: -${fmt(b.qty*kali)} ${it?.satuan??''} '
+              '(stok ${it==null?'-':it.takTerbatas?'tak terbatas':fmt(it.stok)})',
+              style:TextStyle(color:cukup?Colors.black87:Colors.red));
+          }),
+          if(kurang.isNotEmpty) Padding(padding:const EdgeInsets.only(top:10),
+            child:Text('Stok tidak cukup:\n${kurang.join('\n')}',
+              style:const TextStyle(color:Colors.red,fontWeight:FontWeight.bold))),
+        ]))),
+        actions:[
+          TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Batal')),
+          FilledButton(onPressed:(kali<=0||kurang.isNotEmpty)?null:(){
+            setState((){
+              for(final b in r.bahan){
+                final it=itemDariNama(b.item); if(it==null) continue;
+                if(!it.takTerbatas) it.stok-=b.qty*kali;
+                mutasiGlobal.insert(0,{'tgl':'Baru saja','item':b.item,'jenis':'Produksi',
+                  'qty':'-${fmt(b.qty*kali)} ${it.satuan}',
+                  'akhir':it.takTerbatas?'-':'${fmt(it.stok)} ${it.satuan}',
+                  'ket':'Bahan produksi ${r.nama} ${fmt(kali)}x'});
+              }
+              if(hasilItem!=null){
+                if(!hasilItem.takTerbatas) hasilItem.stok+=r.hasilQty*kali;
+                mutasiGlobal.insert(0,{'tgl':'Baru saja','item':r.nama,'jenis':'Produksi',
+                  'qty':'+${fmt(r.hasilQty*kali)} ${hasilItem.satuan}',
+                  'akhir':hasilItem.takTerbatas?'-':'${fmt(hasilItem.stok)} ${hasilItem.satuan}',
+                  'ket':'Hasil produksi ${fmt(kali)}x'});
+              }
+            });
+            Navigator.pop(context);
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(
+              'Produksi ${r.nama} ${fmt(kali)}x selesai, bahan terpotong dan stok hasil bertambah')));
+          },child:const Text('Produksi Sekarang')),
+        ]);
+    }));
   }
 
   @override
@@ -891,32 +1026,39 @@ class _ResepPageState extends State<ResepPage> {
       children: [
         Row(children:[
           const Expanded(child:Text('Resep & Produksi',style:TextStyle(fontSize:20,fontWeight:FontWeight.bold))),
-          FilledButton.icon(onPressed:formResep,icon:const Icon(Icons.add),label:const Text('Tambah Resep')),
+          FilledButton.icon(onPressed:()=>formResep(),icon:const Icon(Icons.add),label:const Text('Tambah Resep')),
         ]),
         const SizedBox(height:12),
         for (final jenis in ['Per Produk','Per Batch']) ...[
           Text('Resep $jenis', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 8),
-          for (final r in resepGlobal.where((e)=>e['jenis']==jenis))
-            Card(child:ListTile(
-              leading:Icon(jenis=='Per Batch'?Icons.factory:Icons.restaurant_menu,color:merah,size:32),
-              title:Text(r['nama']!,style:const TextStyle(fontWeight:FontWeight.bold)),
-              subtitle:Text('${r['bahan']}\nHasil: ${r['hasil']}'),
-              isThreeLine:true,
-              trailing:IconButton(icon:const Icon(Icons.delete_outline),onPressed:()=>setState(()=>resepGlobal.remove(r))),
-            )),
+          const SizedBox(height:8),
+          for (final r in resepGlobal.where((e)=>e.jenis==jenis)) Builder(builder:(_){
+            final hasilItem=itemDariNama(r.nama);
+            final modal=r.bahan.fold<double>(0,(a,b)=>a+b.qty*(itemDariNama(b.item)?.hargaModal??0));
+            return Card(child:Padding(padding:const EdgeInsets.all(14),child:Column(
+              crossAxisAlignment:CrossAxisAlignment.start,children:[
+              Row(children:[
+                Icon(jenis=='Per Batch'?Icons.factory:Icons.restaurant_menu,color:merah,size:30),
+                const SizedBox(width:10),
+                Expanded(child:Text(r.nama,style:const TextStyle(fontSize:17,fontWeight:FontWeight.bold))),
+                IconButton(icon:const Icon(Icons.edit_outlined),tooltip:'Edit resep',
+                  onPressed:()=>formResep(r)),
+                IconButton(icon:const Icon(Icons.delete_outline),tooltip:'Hapus resep',
+                  onPressed:()=>setState(()=>resepGlobal.remove(r))),
+              ]),
+              Text('1x produksi = ${fmt(r.hasilQty)} ${hasilItem?.satuan??''} · stok hasil '
+                '${hasilItem==null?'-':hasilItem.takTerbatas?'tak terbatas':'${fmt(hasilItem.stok)} ${hasilItem.satuan}'}'
+                ' · modal ${rp(modal)}'),
+              const SizedBox(height:6),
+              for(final b in r.bahan) Text('• ${b.item} ${fmt(b.qty)} ${itemDariNama(b.item)?.satuan??''} '
+                '(stok ${itemDariNama(b.item)==null?'-':itemDariNama(b.item)!.takTerbatas?'tak terbatas':fmt(itemDariNama(b.item)!.stok)})'),
+              const SizedBox(height:10),
+              FilledButton.icon(onPressed:()=>formProduksi(r),icon:const Icon(Icons.factory),
+                label:Text(jenis=='Per Batch'?'Produksi Batch':'Produksi')),
+            ])));
+          }),
           const SizedBox(height:16),
         ],
-        Card(color:const Color(0xFFFFF4F4),child:Padding(padding:const EdgeInsets.all(16),child:Column(
-          crossAxisAlignment:CrossAxisAlignment.start,children:[
-            const Text('Produksi Batch Teh Racik',style:TextStyle(fontSize:18,fontWeight:FontWeight.bold)),
-            const Text('1 batch = 20 liter, mengurangi gula 2,5 kg dan biang teh 250 gram, menambah stok Teh Racik.'),
-            const SizedBox(height:12),
-            FilledButton.icon(onPressed:(){
-              mutasiGlobal.insert(0,{'tgl':'Baru saja','item':'Teh Racik','jenis':'Produksi','qty':'+20 liter','akhir':'-','ket':'Produksi 1 batch'});
-              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Produksi 1 batch dicatat, lihat panel Mutasi')));
-            },icon:const Icon(Icons.factory),label:const Text('Produksi 1 Batch')),
-          ]))),
       ],
     );
   }
