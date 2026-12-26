@@ -1,24 +1,49 @@
 
 import 'package:flutter/material.dart';
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 
-void main() => runApp(const MejaInventoryApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  try {
+    await Firebase.initializeApp();
+  } catch (e) {
+    runApp(MaterialApp(home: Scaffold(body: Padding(padding: const EdgeInsets.all(24),
+      child: Center(child: Text('Firebase gagal mulai:\n$e\n\nPastikan google-services.json aplikasi Meja Inventory sudah ada di folder app_src repo.',
+        style: const TextStyle(fontSize: 16)))))));
+    return;
+  }
+  try { FirebaseFirestore.instance.settings = const Settings(persistenceEnabled: true, cacheSizeBytes: Settings.CACHE_SIZE_UNLIMITED); } catch (_) {}
+  runApp(const MejaInventoryApp());
+}
+
+String get uid => FirebaseAuth.instance.currentUser!.uid;
+FirebaseFirestore get db => FirebaseFirestore.instance;
+// Sama persis dengan Meja Kasir supaya PIN staff yang sama terbaca
+String pinHash(String pin) {
+  var h = 5381;
+  for (final c in 'mk:$pin'.codeUnits) { h = ((h << 5) + h + c) & 0x7fffffff; }
+  return h.toString();
+}
 
 const merah = Color(0xFFC61820);
 
 class Staff {
   final String nama;
   final String jabatan; // owner, kasir, inventory, crew
-  final String pin;
+  final String pinHashTersimpan;
   final String cabang;
-  const Staff(this.nama, this.jabatan, this.pin, this.cabang);
+  const Staff(this.nama, this.jabatan, this.pinHashTersimpan, this.cabang);
 }
 
-const daftarStaff = <Staff>[
-  Staff('Owner', 'owner', '123456', 'Semua Cabang'),
-  Staff('Budi', 'kasir', '1111', 'Cabang A'),
-  Staff('Sari', 'inventory', '2222', 'Cabang A'),
-  Staff('Dodi', 'crew', '3333', 'Cabang A'),
-];
+// Role di Meja Kasir -> jabatan di Meja Inventory
+String jabatanDariRole(String role) => switch (role) {
+      'Owner' => 'owner',
+      'Inventory' => 'inventory',
+      'Crew Outlet' => 'crew',
+      _ => 'kasir',
+    };
 
 String labelJabatan(String j) => switch (j) {
       'owner' => 'Owner',
@@ -39,7 +64,11 @@ class MejaInventoryApp extends StatelessWidget {
         useMaterial3: true,
         textTheme: const TextTheme(bodyMedium: TextStyle(fontSize: 16)),
       ),
-      home: const LoginTokoPage(),
+      home: StreamBuilder<User?>(
+        stream: FirebaseAuth.instance.authStateChanges(),
+        initialData: FirebaseAuth.instance.currentUser,
+        builder: (c, s) => s.data != null ? const PilihStaffPage() : const LoginTokoPage(),
+      ),
     );
   }
 }
@@ -51,21 +80,31 @@ class LoginTokoPage extends StatefulWidget {
 }
 
 class _LoginTokoPageState extends State<LoginTokoPage> {
-  final user = TextEditingController(text: 'mazayakitchen');
+  final user = TextEditingController();
   final pass = TextEditingController();
   String? error;
 
-  void masuk() {
-    // Tahap 1: akun contoh. Tahap berikutnya diganti Firebase Auth akun toko
-    // yang sama dengan Meja Kasir, lisensi dibaca dari stores/{idToko}/lisensi.
+  bool loading = false;
+  Future<void> masuk() async {
     if (user.text.trim().isEmpty || pass.text.isEmpty) {
       setState(() => error = 'Isi username dan password akun toko');
       return;
     }
-    Navigator.pushReplacement(
-      context,
-      MaterialPageRoute(builder: (_) => const PilihStaffPage()),
-    );
+    setState(() { loading = true; error = null; });
+    try {
+      // Akun toko yang sama dengan Meja Kasir
+      await FirebaseAuth.instance.signInWithEmailAndPassword(
+        email: '${user.text.trim().toLowerCase()}@mejakasir.app',
+        password: pass.text);
+      // layar berikutnya diatur authStateChanges di MejaInventoryApp
+    } on FirebaseAuthException catch (e) {
+      setState(() => error = e.code == 'invalid-credential' || e.code == 'wrong-password' || e.code == 'user-not-found'
+          ? 'Username atau password salah. Pakai akun toko yang sama seperti login Meja Kasir.'
+          : (e.message ?? e.code));
+    } catch (e) {
+      setState(() => error = '$e');
+    }
+    if (mounted) setState(() => loading = false);
   }
 
   @override
@@ -100,12 +139,12 @@ class _LoginTokoPageState extends State<LoginTokoPage> {
                   width: double.infinity, height: 54,
                   child: FilledButton(
                     style: FilledButton.styleFrom(backgroundColor: merah),
-                    onPressed: masuk,
-                    child: const Text('Masuk', style: TextStyle(fontSize: 18)),
+                    onPressed: loading ? null : masuk,
+                    child: Text(loading ? 'Memproses...' : 'Masuk', style: const TextStyle(fontSize: 18)),
                   ),
                 ),
                 const SizedBox(height: 12),
-                const Text('Contoh tahap 1: password isi bebas.\nLisensi contoh: Inventory aktif, beli putus semua cabang.',
+                const Text('Belum punya akun toko? Buat dulu lewat aplikasi Meja Kasir,\nlalu login di sini dengan username dan password yang sama.',
                     textAlign: TextAlign.center, style: TextStyle(color: Colors.black54)),
               ],
             ),
@@ -121,23 +160,48 @@ class PilihStaffPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Siapa yang bertugas?'), backgroundColor: merah, foregroundColor: Colors.white),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          const Text('Pilih nama, lalu masukkan PIN', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-          const SizedBox(height: 12),
-          for (final s in daftarStaff)
-            Card(
-              child: ListTile(
-                leading: CircleAvatar(backgroundColor: merah, child: Text(s.nama[0], style: const TextStyle(color: Colors.white))),
-                title: Text(s.nama, style: const TextStyle(fontSize: 18)),
-                subtitle: Text('${labelJabatan(s.jabatan)} · ${s.cabang}'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => PinPage(staff: s))),
-              ),
-            ),
-        ],
+      appBar: AppBar(title: const Text('Siapa yang bertugas?'), backgroundColor: merah, foregroundColor: Colors.white,
+        actions: [IconButton(tooltip: 'Logout akun toko', icon: const Icon(Icons.logout),
+          onPressed: () => FirebaseAuth.instance.signOut())]),
+      body: StreamBuilder<QuerySnapshot>(
+        stream: db.collection('staff').where('ownerId', isEqualTo: uid).snapshots(),
+        builder: (c, s) {
+          if (s.hasError) return Center(child: Padding(padding: const EdgeInsets.all(24),
+            child: Text('Gagal memuat pengguna:\n${s.error}', textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.red, fontSize: 16))));
+          if (!s.hasData) return const Center(child: Column(mainAxisSize: MainAxisSize.min, children: [
+            CircularProgressIndicator(), SizedBox(height: 16),
+            Text('Memuat pengguna...\nKalau lebih dari 10 detik, cek internet lalu tutup dan buka lagi aplikasinya.',
+              textAlign: TextAlign.center),
+          ]));
+          final docs = s.data!.docs.where((d) => (d.data() as Map)['aktif'] != false).toList();
+          if (docs.isEmpty) return const Center(child: Padding(padding: EdgeInsets.all(24),
+            child: Text('Belum ada pengguna di akun toko ini.\nTambahkan dulu lewat Meja Kasir panel Pengguna.',
+              textAlign: TextAlign.center, style: TextStyle(fontSize: 16))));
+          return ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              const Text('Pilih nama, lalu masukkan PIN', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 12),
+              for (final d in docs) _kartu(context, d),
+            ],
+          );
+        }),
+    );
+  }
+  Widget _kartu(BuildContext context, QueryDocumentSnapshot d) {
+    final mm = d.data() as Map;
+    final jabatan = jabatanDariRole('${mm['role'] ?? 'Kasir'}');
+    final staff = Staff('${mm['nama'] ?? '-'}', jabatan, '${mm['pinHash'] ?? ''}',
+        jabatan == 'owner' ? 'Semua Cabang' : 'Cabang Utama');
+    return Card(
+      child: ListTile(
+        leading: CircleAvatar(backgroundColor: merah,
+            child: Text(staff.nama.isEmpty ? '?' : staff.nama[0].toUpperCase(), style: const TextStyle(color: Colors.white))),
+        title: Text(staff.nama, style: const TextStyle(fontSize: 18)),
+        subtitle: Text('${labelJabatan(staff.jabatan)} · ${staff.cabang}'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => PinPage(staff: staff))),
       ),
     );
   }
@@ -159,7 +223,7 @@ class _PinPageState extends State<PinPage> {
     if (pin.length >= panjang) return;
     setState(() => pin += angka);
     if (pin.length == panjang) {
-      if (pin == widget.staff.pin) {
+      if (pinHash(pin) == widget.staff.pinHashTersimpan) {
         if (widget.staff.jabatan == 'kasir') {
           showDialog(context: context, builder: (_) => AlertDialog(
             title: const Text('Jabatan Kasir'),
@@ -173,7 +237,7 @@ class _PinPageState extends State<PinPage> {
         salah++;
         setState(() => pin = '');
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('PIN salah ($salah kali). Contoh PIN ${widget.staff.nama}: ${widget.staff.pin}')),
+          SnackBar(content: Text('PIN salah ($salah kali)')),
         );
       }
     }
@@ -525,6 +589,50 @@ class _InventoryPageState extends State<InventoryPage> {
         return cocokCari && cocokKat && cocokStatus;
       }).toList();
 
+
+  void formBarang({ItemStok? lama}) {
+    final nama=TextEditingController(text:lama?.nama??'');
+    final kategoriC=TextEditingController(text:lama?.kategori??'Bahan Makanan');
+    final satuan=TextEditingController(text:lama?.satuan??'pcs');
+    final stok=TextEditingController(text:lama==null?'':angka(lama.stok));
+    final stokMin=TextEditingController(text:lama==null?'':angka(lama.stokMin));
+    final pakai=TextEditingController(text:lama==null?'':angka(lama.pakaiPerHari));
+    final hari=TextEditingController(text:lama==null?'1':'${lama.hariDatang}');
+    final modal=TextEditingController(text:lama==null?'':'${lama.hargaModal.round()}');
+    final jual=TextEditingController(text:lama==null?'':'${lama.hargaJual.round()}');
+    final supplier=TextEditingController(text:lama?.supplier??'');
+    Widget f(TextEditingController c,String label,{bool angkaSaja=false})=>Padding(
+      padding:const EdgeInsets.only(bottom:10),
+      child:TextField(controller:c,keyboardType:angkaSaja?const TextInputType.numberWithOptions(decimal:true):TextInputType.text,
+        decoration:InputDecoration(labelText:label,border:const OutlineInputBorder(),isDense:true)));
+    showDialog(context:context,builder:(_)=>AlertDialog(
+      title:Text(lama==null?'Tambah Barang Manual':'Edit Barang'),
+      content:SizedBox(width:420,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        f(nama,'Nama barang *'),f(kategoriC,'Kategori'),f(satuan,'Satuan (kg, liter, pcs, cup)'),
+        f(stok,'Stok awal',angkaSaja:true),f(stokMin,'Stok minimum',angkaSaja:true),
+        f(pakai,'Pemakaian rata-rata per hari',angkaSaja:true),f(hari,'Estimasi barang datang (hari)',angkaSaja:true),
+        f(modal,'Harga modal per satuan (Rp)',angkaSaja:true),f(jual,'Harga jual (Rp, kosongkan jika bahan)',angkaSaja:true),
+        f(supplier,'Supplier'),
+      ]))),
+      actions:[
+        TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Batal')),
+        FilledButton(onPressed:(){
+          if(nama.text.trim().isEmpty)return;
+          final baru=ItemStok(nama.text.trim(),kategoriC.text.trim().isEmpty?'Lainnya':kategoriC.text.trim(),
+            parseAngka(stok.text),satuan.text.trim().isEmpty?'pcs':satuan.text.trim(),parseAngka(stokMin.text),
+            parseAngka(pakai.text),int.tryParse(hari.text.trim())??1,parseAngka(modal.text),parseAngka(jual.text),
+            supplier.text.trim().isEmpty?'-':supplier.text.trim());
+          setState((){
+            if(lama==null){itemsGlobal.add(baru);
+              mutasiGlobal.insert(0,{'tgl':'Baru saja','item':baru.nama,'jenis':'Masuk','qty':'+${angka(baru.stok)} ${baru.satuan}','akhir':'${angka(baru.stok)} ${baru.satuan}','ket':'Input barang manual'});
+            } else {final i=itemsGlobal.indexOf(lama); if(i>=0)itemsGlobal[i]=baru;}
+          });
+          Navigator.pop(context);
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(lama==null?'Barang ${baru.nama} ditambahkan':'Barang ${baru.nama} diperbarui')));
+        },child:Text(lama==null?'Simpan Barang':'Simpan Perubahan')),
+      ]));
+  }
+
   void detail(ItemStok it) {
     showDialog(
       context: context,
@@ -559,6 +667,7 @@ class _InventoryPageState extends State<InventoryPage> {
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context), child: const Text('Tutup')),
+          TextButton(onPressed: () { Navigator.pop(context); formBarang(lama: it); }, child: const Text('Edit Barang')),
           if (!it.takTerbatas && it.rekomendasiOrder > 0)
             FilledButton(
               onPressed: () {
@@ -582,6 +691,13 @@ class _InventoryPageState extends State<InventoryPage> {
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+          child: Row(children: [
+            Expanded(child: Text('${itemsGlobal.length} barang terdaftar', style: const TextStyle(fontWeight: FontWeight.bold))),
+            FilledButton.icon(onPressed: () => formBarang(), icon: const Icon(Icons.add), label: const Text('Tambah Barang')),
+          ]),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
           child: TextField(
             decoration: const InputDecoration(
               prefixIcon: Icon(Icons.search),
@@ -696,6 +812,30 @@ class _InventoryPageState extends State<InventoryPage> {
 // ---------- Data bersama antar panel (tahap berikutnya Firestore) ----------
 final itemsGlobal = List<ItemStok>.from(daftarItem);
 final belanjaGlobal = <String>[];
+final resepGlobal = <Map<String,String>>[
+  {'nama':'Es Teh 22oz','jenis':'Per Produk','bahan':'Teh Racik 300 ml\nCup 22oz 1 pcs\nSedotan 1 pcs\nEs Kristal ±120 gram','hasil':'1 cup'},
+  {'nama':'Cireng Rujak','jenis':'Per Produk','bahan':'Tepung Tapioka 40 gram\nBumbu Rujak 15 gram\nMinyak Goreng 20 ml','hasil':'1 pcs'},
+  {'nama':'Teh Racik','jenis':'Per Batch','bahan':'Gula Pasir 2,5 kg\nBiang Teh 250 gram\nAir 20 liter','hasil':'20 liter = ±66 cup 22oz'},
+];
+final mutasiGlobal = <Map<String,String>>[
+  {'tgl':'24 Des 2026 19:12','item':'Es Teh 22oz','jenis':'Keluar','qty':'-85 cup','akhir':'-','ket':'Penjualan Meja Kasir'},
+  {'tgl':'24 Des 2026 18:40','item':'Teh Racik','jenis':'Produksi','qty':'+20 liter','akhir':'18 liter','ket':'Produksi 1 batch'},
+  {'tgl':'24 Des 2026 18:40','item':'Gula Pasir','jenis':'Produksi','qty':'-2,5 kg','akhir':'12 kg','ket':'Bahan batch Teh Racik'},
+  {'tgl':'24 Des 2026 17:05','item':'Cup 22oz + Tutup','jenis':'Keluar','qty':'-85 pcs','akhir':'450 pcs','ket':'Kemasan penjualan'},
+  {'tgl':'24 Des 2026 15:30','item':'Gula Pasir','jenis':'Masuk','qty':'+5 kg','akhir':'14,5 kg','ket':'Penerimaan belanja kasir'},
+  {'tgl':'24 Des 2026 10:15','item':'Es Kristal','jenis':'Masuk','qty':'+20 kg','akhir':'25 kg','ket':'Order supplier Depo Es Segar'},
+  {'tgl':'23 Des 2026 21:00','item':'Cabai Rawit','jenis':'Penyesuaian','qty':'-0,2 kg','akhir':'0 kg','ket':'Rusak / busuk'},
+];
+final poinKemasanGlobal = <Map<String,dynamic>>[
+  {'minCup':1,'kemasan':'Kresek Gelas Satuan','qty':1,'poin':1},
+  {'minCup':2,'kemasan':'Kresek Ukuran 18','qty':1,'poin':2},
+  {'minCup':5,'kemasan':'Kresek Ukuran 24','qty':1,'poin':5},
+];
+final belanjaKasirGlobal = <Map<String,String>>[
+  {'item':'Gula Pasir','qty':'5 kg','harga':'Rp82.500','toko':'Warung sebelah','kasir':'Budi (Kasir)','status':'Menunggu diterima inventory'},
+];
+double parseAngka(String s)=>double.tryParse(s.trim().replaceAll('.','').replaceAll(',','.'))??0;
+
 final penerimaanGlobal = <Map<String, String>>[
   {'judul': 'Belanja kasir: Gula Pasir 5 kg', 'dari': 'Budi (Kasir) · Cabang A', 'status': 'Menunggu diterima'},
   {'judul': 'Belanja kasir: Es Kristal 10 kg', 'dari': 'Budi (Kasir) · Cabang A', 'status': 'Menunggu diterima'},
@@ -710,47 +850,73 @@ Widget kartuJudul(String judul, String isi, IconData ikon) => Card(
     );
 
 // ---------- Resep & Produksi ----------
-class ResepPage extends StatelessWidget {
+class ResepPage extends StatefulWidget {
   const ResepPage({super.key});
+  @override
+  State<ResepPage> createState() => _ResepPageState();
+}
+
+class _ResepPageState extends State<ResepPage> {
+  void formResep() {
+    final nama=TextEditingController(); final bahan=TextEditingController(); final hasil=TextEditingController();
+    String jenis='Per Produk';
+    showDialog(context:context,builder:(_)=>StatefulBuilder(builder:(context,setDlg)=>AlertDialog(
+      title:const Text('Tambah Resep'),
+      content:SizedBox(width:420,child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+        TextField(controller:nama,decoration:const InputDecoration(labelText:'Nama resep / produk *',border:OutlineInputBorder(),isDense:true)),
+        const SizedBox(height:10),
+        DropdownButtonFormField<String>(value:jenis,decoration:const InputDecoration(labelText:'Jenis resep',border:OutlineInputBorder(),isDense:true),
+          items:['Per Produk','Per Batch'].map((e)=>DropdownMenuItem(value:e,child:Text(e))).toList(),
+          onChanged:(v)=>setDlg(()=>jenis=v!)),
+        const SizedBox(height:10),
+        TextField(controller:bahan,maxLines:5,decoration:const InputDecoration(labelText:'Bahan, satu baris satu bahan',hintText:'Gula Pasir 2,5 kg\nBiang Teh 250 gram\nAir 20 liter',border:OutlineInputBorder())),
+        const SizedBox(height:10),
+        TextField(controller:hasil,decoration:const InputDecoration(labelText:'Hasil (mis. 1 cup / 20 liter)',border:OutlineInputBorder(),isDense:true)),
+      ]))),
+      actions:[
+        TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Batal')),
+        FilledButton(onPressed:(){
+          if(nama.text.trim().isEmpty)return;
+          setState(()=>resepGlobal.add({'nama':nama.text.trim(),'jenis':jenis,'bahan':bahan.text.trim(),'hasil':hasil.text.trim()}));
+          Navigator.pop(context);
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text('Resep ${nama.text.trim()} ditambahkan')));
+        },child:const Text('Simpan Resep')),
+      ])));
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        const Text('Resep per Produk', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 8),
-        kartuJudul('Es Teh 22oz', 'Teh Racik 300 ml · Cup 22oz 1 pcs · Sedotan 1 pcs · Es Kristal ±120 gram', Icons.local_drink),
-        kartuJudul('Cireng Rujak', 'Tepung Tapioka 40 gram · Bumbu Rujak 15 gram · Minyak Goreng 20 ml', Icons.restaurant),
-        const SizedBox(height: 16),
-        const Text('Resep per Batch', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 8),
-        Card(
-          color: const Color(0xFFFFF4F4),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text('Teh Racik · 1 Batch = 20 Liter', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                const SizedBox(height: 8),
-                const Text('Gula Pasir 2,5 kg\nBiang Teh 250 gram\nAir 20 liter'),
-                const SizedBox(height: 8),
-                const Text('Hasil 20 liter = ±66 cup 22oz. Produksi batch mengurangi gula dan biang teh, menambah stok Teh Racik.'),
-                const SizedBox(height: 12),
-                FilledButton.icon(
-                  onPressed: () => ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Produksi 1 batch Teh Racik dicatat (contoh)'))),
-                  icon: const Icon(Icons.factory),
-                  label: const Text('Produksi 1 Batch'),
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 16),
-        const Text('Aturan Kemasan Take Away', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 8),
-        kartuJudul('Kemasan Otomatis', '1 cup: kresek gelas satuan 1 pcs\n2 cup: kresek ukuran 18 1 pcs\n5 cup: kresek ukuran 24 1 pcs\nPoin kemasan dapat diatur di Pengaturan. Default semua take away.', Icons.shopping_bag),
+        Row(children:[
+          const Expanded(child:Text('Resep & Produksi',style:TextStyle(fontSize:20,fontWeight:FontWeight.bold))),
+          FilledButton.icon(onPressed:formResep,icon:const Icon(Icons.add),label:const Text('Tambah Resep')),
+        ]),
+        const SizedBox(height:12),
+        for (final jenis in ['Per Produk','Per Batch']) ...[
+          Text('Resep $jenis', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          for (final r in resepGlobal.where((e)=>e['jenis']==jenis))
+            Card(child:ListTile(
+              leading:Icon(jenis=='Per Batch'?Icons.factory:Icons.restaurant_menu,color:merah,size:32),
+              title:Text(r['nama']!,style:const TextStyle(fontWeight:FontWeight.bold)),
+              subtitle:Text('${r['bahan']}\nHasil: ${r['hasil']}'),
+              isThreeLine:true,
+              trailing:IconButton(icon:const Icon(Icons.delete_outline),onPressed:()=>setState(()=>resepGlobal.remove(r))),
+            )),
+          const SizedBox(height:16),
+        ],
+        Card(color:const Color(0xFFFFF4F4),child:Padding(padding:const EdgeInsets.all(16),child:Column(
+          crossAxisAlignment:CrossAxisAlignment.start,children:[
+            const Text('Produksi Batch Teh Racik',style:TextStyle(fontSize:18,fontWeight:FontWeight.bold)),
+            const Text('1 batch = 20 liter, mengurangi gula 2,5 kg dan biang teh 250 gram, menambah stok Teh Racik.'),
+            const SizedBox(height:12),
+            FilledButton.icon(onPressed:(){
+              mutasiGlobal.insert(0,{'tgl':'Baru saja','item':'Teh Racik','jenis':'Produksi','qty':'+20 liter','akhir':'-','ket':'Produksi 1 batch'});
+              ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Produksi 1 batch dicatat, lihat panel Mutasi')));
+            },icon:const Icon(Icons.factory),label:const Text('Produksi 1 Batch')),
+          ]))),
       ],
     );
   }
@@ -898,23 +1064,37 @@ class StaffPage extends StatelessWidget {
   const StaffPage({super.key});
   @override
   Widget build(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        const Text('Staff & Jabatan', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 12),
-        for (final s in daftarStaff)
-          Card(
-            child: ListTile(
-              leading: CircleAvatar(backgroundColor: merah,
-                  child: Text(s.nama[0], style: const TextStyle(color: Colors.white))),
-              title: Text(s.nama, style: const TextStyle(fontWeight: FontWeight.bold)),
-              subtitle: Text('${labelJabatan(s.jabatan)} · ${s.cabang} · PIN ${s.pin.length} digit'),
-            ),
-          ),
-        const SizedBox(height: 12),
-        kartuJudul('Hak Akses', 'Owner: semua panel dan cabang\nInventory: stok, resep, penerimaan, belanja, supplier, laporan\nKasir: belanja urgent masuk notifikasi penerimaan\nCrew Outlet: lihat Dashboard dan Inventory', Icons.admin_panel_settings),
-      ],
+    return StreamBuilder<QuerySnapshot>(
+      stream: db.collection('staff').where('ownerId', isEqualTo: uid).snapshots(),
+      builder: (c, s) {
+        final docs = (s.data?.docs ?? []).where((d) => (d.data() as Map)['aktif'] != false).toList();
+        return ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            const Text('Staff & Jabatan', style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+            const SizedBox(height: 4),
+            const Text('Pengguna yang sama dengan Meja Kasir. Tambah dan edit lewat panel Pengguna di Meja Kasir.',
+                style: TextStyle(color: Colors.black54)),
+            const SizedBox(height: 12),
+            if (s.hasError) Text('Gagal memuat: ${s.error}', style: const TextStyle(color: Colors.red)),
+            for (final d in docs) _baris(d),
+            const SizedBox(height: 12),
+            kartuJudul('Hak Akses', 'Owner: semua panel dan cabang\nInventory: stok, resep, penerimaan, belanja, supplier, laporan\nKasir: belanja urgent masuk notifikasi penerimaan, tidak masuk APK ini\nCrew Outlet: lihat Dashboard dan Inventory', Icons.admin_panel_settings),
+          ],
+        );
+      });
+  }
+  Widget _baris(QueryDocumentSnapshot d) {
+    final mm = d.data() as Map;
+    final jabatan = jabatanDariRole('${mm['role'] ?? 'Kasir'}');
+    final nama = '${mm['nama'] ?? '-'}';
+    return Card(
+      child: ListTile(
+        leading: CircleAvatar(backgroundColor: merah,
+            child: Text(nama.isEmpty ? '?' : nama[0].toUpperCase(), style: const TextStyle(color: Colors.white))),
+        title: Text(nama, style: const TextStyle(fontWeight: FontWeight.bold)),
+        subtitle: Text('${labelJabatan(jabatan)} · PIN ${jabatan == 'owner' ? 6 : 4} digit'),
+      ),
     );
   }
 }
@@ -1001,6 +1181,191 @@ class _PengaturanPageState extends State<PengaturanPage> {
   }
 }
 
+
+// ---------- Poin Kemasan ----------
+class PoinKemasanPage extends StatefulWidget {
+  const PoinKemasanPage({super.key});
+  @override
+  State<PoinKemasanPage> createState() => _PoinKemasanPageState();
+}
+class _PoinKemasanPageState extends State<PoinKemasanPage> {
+  final cupC=TextEditingController(text:'7');
+  String hasilSimulasi='';
+  void simulasi(){
+    var sisa=int.tryParse(cupC.text.trim())??0;
+    final aturan=[...poinKemasanGlobal]..sort((a,b)=>(b['minCup'] as int).compareTo(a['minCup'] as int));
+    final bagian=<String>[];
+    for(final a in aturan){
+      final min=a['minCup'] as int;
+      while(sisa>=min){bagian.add('${a['kemasan']} ${a['qty']} pcs');sisa-=min;}
+    }
+    setState(()=>hasilSimulasi=bagian.isEmpty?'Tidak ada kemasan':bagian.join(' + '));
+  }
+  void formAturan(){
+    final minCup=TextEditingController(); final qty=TextEditingController(text:'1'); final poin=TextEditingController(text:'1');
+    String kemasan='Kresek Gelas Satuan';
+    showDialog(context:context,builder:(_)=>StatefulBuilder(builder:(context,setDlg)=>AlertDialog(
+      title:const Text('Tambah Aturan Poin Kemasan'),
+      content:Column(mainAxisSize:MainAxisSize.min,children:[
+        TextField(controller:minCup,keyboardType:TextInputType.number,decoration:const InputDecoration(labelText:'Mulai dari berapa cup',border:OutlineInputBorder(),isDense:true)),
+        const SizedBox(height:10),
+        DropdownButtonFormField<String>(value:kemasan,decoration:const InputDecoration(labelText:'Kemasan dipakai',border:OutlineInputBorder(),isDense:true),
+          items:['Kresek Gelas Satuan','Kresek Ukuran 18','Kresek Ukuran 24'].map((e)=>DropdownMenuItem(value:e,child:Text(e))).toList(),
+          onChanged:(v)=>setDlg(()=>kemasan=v!)),
+        const SizedBox(height:10),
+        TextField(controller:qty,keyboardType:TextInputType.number,decoration:const InputDecoration(labelText:'Qty kemasan (pcs)',border:OutlineInputBorder(),isDense:true)),
+        const SizedBox(height:10),
+        TextField(controller:poin,keyboardType:TextInputType.number,decoration:const InputDecoration(labelText:'Poin kemasan',border:OutlineInputBorder(),isDense:true)),
+      ]),
+      actions:[TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Batal')),
+        FilledButton(onPressed:(){
+          setState(()=>poinKemasanGlobal.add({'minCup':int.tryParse(minCup.text)??1,'kemasan':kemasan,'qty':int.tryParse(qty.text)??1,'poin':int.tryParse(poin.text)??1}));
+          Navigator.pop(context);
+        },child:const Text('Simpan Aturan'))])));
+  }
+  @override
+  Widget build(BuildContext context){
+    final aturan=[...poinKemasanGlobal]..sort((a,b)=>(a['minCup'] as int).compareTo(b['minCup'] as int));
+    return ListView(padding:const EdgeInsets.all(16),children:[
+      Row(children:[const Expanded(child:Text('Poin Kemasan',style:TextStyle(fontSize:20,fontWeight:FontWeight.bold))),
+        FilledButton.icon(onPressed:formAturan,icon:const Icon(Icons.add),label:const Text('Tambah Aturan'))]),
+      const Text('Default semua transaksi take away. Aturan ini menentukan kresek yang terpotong stok otomatis saat penjualan di Meja Kasir.'),
+      const SizedBox(height:12),
+      for(final a in aturan)
+        Card(child:ListTile(leading:const Icon(Icons.shopping_bag,color:merah,size:32),
+          title:Text('${a['minCup']} cup = ${a['kemasan']} ${a['qty']} pcs',style:const TextStyle(fontWeight:FontWeight.bold)),
+          subtitle:Text('Poin kemasan: ${a['poin']}'),
+          trailing:IconButton(icon:const Icon(Icons.delete_outline),onPressed:()=>setState(()=>poinKemasanGlobal.remove(a))))),
+      const SizedBox(height:16),
+      const Text('Simulasi Kemasan',style:TextStyle(fontSize:18,fontWeight:FontWeight.bold)),
+      const SizedBox(height:8),
+      Row(children:[Expanded(child:TextField(controller:cupC,keyboardType:TextInputType.number,
+        decoration:const InputDecoration(labelText:'Jumlah cup dalam 1 transaksi',border:OutlineInputBorder(),isDense:true))),
+        const SizedBox(width:10),
+        FilledButton(onPressed:simulasi,child:const Text('Hitung'))]),
+      if(hasilSimulasi.isNotEmpty)Padding(padding:const EdgeInsets.only(top:12),
+        child:Text('Kemasan terpotong: $hasilSimulasi',style:const TextStyle(fontSize:16,fontWeight:FontWeight.bold))),
+    ]);
+  }
+}
+
+// ---------- Belanja Kasir ----------
+class BelanjaKasirPage extends StatefulWidget {
+  const BelanjaKasirPage({super.key});
+  @override
+  State<BelanjaKasirPage> createState() => _BelanjaKasirPageState();
+}
+class _BelanjaKasirPageState extends State<BelanjaKasirPage> {
+  String item='Gula Pasir';
+  final qty=TextEditingController(); final harga=TextEditingController();
+  final toko=TextEditingController(); final alasan=TextEditingController();
+  void kirim(){
+    if(qty.text.trim().isEmpty)return;
+    final satuan=itemsGlobal.firstWhere((e)=>e.nama==item,orElse:()=>itemsGlobal.first).satuan;
+    setState((){
+      belanjaKasirGlobal.insert(0,{'item':item,'qty':'${qty.text.trim()} $satuan','harga':rp(parseAngka(harga.text)),
+        'toko':toko.text.trim().isEmpty?'-':toko.text.trim(),'kasir':'Budi (Kasir)','status':'Menunggu diterima inventory'});
+      penerimaanGlobal.insert(0,{'judul':'Belanja kasir: $item ${qty.text.trim()} $satuan','dari':'Budi (Kasir) · Cabang A','status':'Menunggu diterima'});
+    });
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Push notifikasi terkirim ke pemegang inventory. Stok bertambah setelah diterima manual di panel Penerimaan.')));
+  }
+  @override
+  Widget build(BuildContext context){
+    return ListView(padding:const EdgeInsets.all(16),children:[
+      const Text('Belanja Kasir',style:TextStyle(fontSize:20,fontWeight:FontWeight.bold)),
+      const Text('Untuk belanja urgent saat stok supplier menipis. Inventory mendapat push notifikasi, barang diterima manual oleh pemegang inventory.'),
+      const SizedBox(height:12),
+      DropdownButtonFormField<String>(value:item,decoration:const InputDecoration(labelText:'Barang dibeli',border:OutlineInputBorder(),isDense:true),
+        items:itemsGlobal.map((e)=>DropdownMenuItem(value:e.nama,child:Text(e.nama))).toList(),
+        onChanged:(v)=>setState(()=>item=v!)),
+      const SizedBox(height:10),
+      TextField(controller:qty,keyboardType:const TextInputType.numberWithOptions(decimal:true),decoration:const InputDecoration(labelText:'Qty dibeli',border:OutlineInputBorder(),isDense:true)),
+      const SizedBox(height:10),
+      TextField(controller:harga,keyboardType:TextInputType.number,decoration:const InputDecoration(labelText:'Total harga belanja (Rp)',border:OutlineInputBorder(),isDense:true)),
+      const SizedBox(height:10),
+      TextField(controller:toko,decoration:const InputDecoration(labelText:'Beli di toko mana',border:OutlineInputBorder(),isDense:true)),
+      const SizedBox(height:10),
+      TextField(controller:alasan,decoration:const InputDecoration(labelText:'Alasan urgent',border:OutlineInputBorder(),isDense:true)),
+      const SizedBox(height:12),
+      FilledButton.icon(onPressed:kirim,icon:const Icon(Icons.notifications_active),label:const Text('Kirim ke Inventory')),
+      const SizedBox(height:20),
+      const Text('Riwayat Belanja Kasir',style:TextStyle(fontSize:18,fontWeight:FontWeight.bold)),
+      for(final b in belanjaKasirGlobal)
+        Card(child:ListTile(leading:const Icon(Icons.receipt_long,color:merah,size:32),
+          title:Text('${b['item']} ${b['qty']} · ${b['harga']}',style:const TextStyle(fontWeight:FontWeight.bold)),
+          subtitle:Text('${b['kasir']} · ${b['toko']}\n${b['status']}'),isThreeLine:true)),
+    ]);
+  }
+}
+
+// ---------- Mutasi ----------
+class MutasiPage extends StatefulWidget {
+  const MutasiPage({super.key});
+  @override
+  State<MutasiPage> createState() => _MutasiPageState();
+}
+class _MutasiPageState extends State<MutasiPage> {
+  String filter='Semua'; String cari='';
+  Color warnaJenis(String j)=>switch(j){'Masuk'=>const Color(0xFF2E9E5B),'Keluar'=>const Color(0xFFE5484D),
+    'Produksi'=>const Color(0xFF5B8DEF),_=>const Color(0xFFF2B705)};
+  void formMutasi(){
+    String item=itemsGlobal.first.nama; String jenis='Penyesuaian';
+    final qty=TextEditingController(); final ket=TextEditingController();
+    showDialog(context:context,builder:(_)=>StatefulBuilder(builder:(context,setDlg)=>AlertDialog(
+      title:const Text('Catat Mutasi Manual'),
+      content:Column(mainAxisSize:MainAxisSize.min,children:[
+        DropdownButtonFormField<String>(value:item,decoration:const InputDecoration(labelText:'Barang',border:OutlineInputBorder(),isDense:true),
+          items:itemsGlobal.map((e)=>DropdownMenuItem(value:e.nama,child:Text(e.nama))).toList(),onChanged:(v)=>setDlg(()=>item=v!)),
+        const SizedBox(height:10),
+        DropdownButtonFormField<String>(value:jenis,decoration:const InputDecoration(labelText:'Jenis mutasi',border:OutlineInputBorder(),isDense:true),
+          items:['Masuk','Keluar','Produksi','Penyesuaian'].map((e)=>DropdownMenuItem(value:e,child:Text(e))).toList(),onChanged:(v)=>setDlg(()=>jenis=v!)),
+        const SizedBox(height:10),
+        TextField(controller:qty,decoration:const InputDecoration(labelText:'Qty (mis. +5 kg / -2 pcs)',border:OutlineInputBorder(),isDense:true)),
+        const SizedBox(height:10),
+        TextField(controller:ket,decoration:const InputDecoration(labelText:'Keterangan',border:OutlineInputBorder(),isDense:true)),
+      ]),
+      actions:[TextButton(onPressed:()=>Navigator.pop(context),child:const Text('Batal')),
+        FilledButton(onPressed:(){
+          setState(()=>mutasiGlobal.insert(0,{'tgl':'Baru saja','item':item,'jenis':jenis,'qty':qty.text.trim(),'akhir':'-','ket':ket.text.trim()}));
+          Navigator.pop(context);
+        },child:const Text('Simpan Mutasi'))])));
+  }
+  @override
+  Widget build(BuildContext context){
+    final tampil=mutasiGlobal.where((e)=>(filter=='Semua'||e['jenis']==filter)&&
+      e['item']!.toLowerCase().contains(cari.toLowerCase())).toList();
+    return Column(children:[
+      Padding(padding:const EdgeInsets.fromLTRB(16,16,16,8),child:Row(children:[
+        const Expanded(child:Text('Mutasi Barang',style:TextStyle(fontSize:20,fontWeight:FontWeight.bold))),
+        FilledButton.icon(onPressed:formMutasi,icon:const Icon(Icons.add),label:const Text('Catat Mutasi'))])),
+      Padding(padding:const EdgeInsets.symmetric(horizontal:16),child:TextField(
+        decoration:const InputDecoration(prefixIcon:Icon(Icons.search),hintText:'Cari barang...',border:OutlineInputBorder(),isDense:true),
+        onChanged:(v)=>setState(()=>cari=v))),
+      SizedBox(height:48,child:ListView(scrollDirection:Axis.horizontal,padding:const EdgeInsets.symmetric(horizontal:16,vertical:6),
+        children:[for(final f in ['Semua','Masuk','Keluar','Produksi','Penyesuaian'])
+          Padding(padding:const EdgeInsets.only(right:8),child:ChoiceChip(label:Text(f),selected:filter==f,
+            onSelected:(_)=>setState(()=>filter=f)))])),
+      Expanded(child:ListView.builder(itemCount:tampil.length,itemBuilder:(context,i){
+        final e=tampil[i];
+        return Container(color:i.isEven?Colors.white:const Color(0xFFFFF4F4),
+          padding:const EdgeInsets.symmetric(horizontal:16,vertical:10),
+          child:Row(children:[
+            Container(width:10,height:44,decoration:BoxDecoration(color:warnaJenis(e['jenis']!),borderRadius:BorderRadius.circular(6))),
+            const SizedBox(width:12),
+            Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+              Text(e['item']!,style:const TextStyle(fontWeight:FontWeight.bold)),
+              Text('${e['jenis']} · ${e['tgl']}\n${e['ket']}',style:const TextStyle(fontSize:13,color:Colors.black54)),
+            ])),
+            Column(crossAxisAlignment:CrossAxisAlignment.end,children:[
+              Text(e['qty']!,style:TextStyle(fontWeight:FontWeight.bold,color:warnaJenis(e['jenis']!))),
+              Text('Stok akhir ${e['akhir']}',style:const TextStyle(fontSize:13,color:Colors.black54)),
+            ]),
+          ]));
+      })),
+    ]);
+  }
+}
+
 class MenuItem {
   final String label; final IconData ikon;
   const MenuItem(this.label, this.ikon);
@@ -1024,6 +1389,9 @@ class _HomePageState extends State<HomePage> {
       const MenuItem('Resep & Produksi', Icons.menu_book),
       const MenuItem('Penerimaan', Icons.move_to_inbox),
       const MenuItem('Daftar Belanja', Icons.shopping_cart),
+      const MenuItem('Belanja Kasir', Icons.receipt_long),
+      const MenuItem('Mutasi', Icons.swap_vert),
+      const MenuItem('Poin Kemasan', Icons.shopping_bag),
       const MenuItem('Supplier', Icons.local_shipping),
       const MenuItem('Staff & Jabatan', Icons.people),
       const MenuItem('Laporan', Icons.bar_chart),
@@ -1179,6 +1547,9 @@ class _HomePageState extends State<HomePage> {
       case 'Resep & Produksi': return const ResepPage();
       case 'Penerimaan': return const PenerimaanPage();
       case 'Daftar Belanja': return const BelanjaPage();
+      case 'Belanja Kasir': return const BelanjaKasirPage();
+      case 'Mutasi': return const MutasiPage();
+      case 'Poin Kemasan': return const PoinKemasanPage();
       case 'Supplier': return const SupplierPage();
       case 'Staff & Jabatan': return const StaffPage();
       case 'Laporan': return const LaporanPage();
