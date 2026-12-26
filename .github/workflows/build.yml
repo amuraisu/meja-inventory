@@ -17,9 +17,34 @@ jobs:
           cp -r tmp_app/android ./android
           cp -r tmp_app/test ./test || true
           rm -rf tmp_app
+          cp app_src/google-services.json android/app/google-services.json
+          python3 - << 'PY'
+          import pathlib, re
+          p = pathlib.Path('android/settings.gradle.kts')
+          if p.exists():
+              t = p.read_text()
+              if 'com.google.gms.google-services' not in t:
+                  t = t.replace('id("com.android.application")',
+                      'id("com.google.gms.google-services") version "4.4.2" apply false\n    id("com.android.application")')
+                  p.write_text(t)
+          p = pathlib.Path('android/app/build.gradle.kts')
+          if p.exists():
+              t = p.read_text()
+              t = re.sub(r'applicationId\s*=\s*"[^"]+"', 'applicationId = "com.mejainventory.app"', t)
+              if 'com.google.gms.google-services' not in t:
+                  t = t.replace('id("com.android.application")',
+                      'id("com.android.application")\n    id("com.google.gms.google-services")')
+              p.write_text(t)
+          print('patched firebase')
+          PY
       - name: Ambil paket
         run: flutter pub get
+      - name: Pasang ikon aplikasi
+        run: |
           dart run flutter_launcher_icons
+          ls -la android/app/src/main/res/mipmap-xxxhdpi/
+          test -f android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png
+          sed -i 's/android:label="[^"]*"/android:label="Meja Inventory"/' android/app/src/main/AndroidManifest.xml
       - name: Build APK release
         run: flutter build apk --release
       - name: Simpan APK
